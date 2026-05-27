@@ -127,11 +127,17 @@ _LONG_PAYLOAD = "A" * 1001
 
 
 def _extract_quoted(text: str) -> str | None:
-    """Return first backtick-, single-, or double-quoted string (≥5 chars)."""
+    """Return first backtick-, single-, or double-quoted string (≥5 chars).
+
+    Skips CSS/XPath selector-like values (#id, .class, [attr, By.) and
+    short words that are just field labels, not data values.
+    """
     for pat in [r"`([^`]{5,})`", r"'([^']{5,})'", r'"([^"]{5,})"']:
         m = re.search(pat, text)
         if m:
-            return m.group(1)
+            val = m.group(1)
+            if not val.startswith(("#", ".", "[", "By.", "//")):
+                return val
     return None
 
 
@@ -162,10 +168,7 @@ def _button_action(hint_text: str, buttons: list) -> str:
             if sel and sel.startswith("#"):
                 return f"await page.locator('{sel}').click();"
             escaped = re.escape(text)
-            return (
-                f"await page.getByRole('button', "
-                f"{{ name: /{escaped}/i }}).click();"
-            )
+            return f"await page.getByRole('button', {{ name: /{escaped}/i }}).click();"
     # First submit button fallback
     for b in buttons:
         if b.get("type") == "submit":
@@ -175,10 +178,7 @@ def _button_action(hint_text: str, buttons: list) -> str:
                 return f"await page.locator('{sel}').click();"
             if text:
                 escaped = re.escape(text)
-                return (
-                    f"await page.getByRole('button', "
-                    f"{{ name: /{escaped}/i }}).click();"
-                )
+                return f"await page.getByRole('button', {{ name: /{escaped}/i }}).click();"
     return "await page.getByRole('button', { name: /submit/i }).click();"
 
 

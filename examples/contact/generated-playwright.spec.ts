@@ -11,75 +11,41 @@ test.describe('Security Tests', () => {
     await page.goto(BASE_URL);
   });
 
-  // TC-001 [CRITICAL] data_loss
-  test('Verify form submission sends no user data due to missing 'name' attributes', async ({ page }) => {
-    await page.goto(BASE_URL);
-    await page.locator('#email').fill('user@example.com');
-    await page.getByRole('button', { name: /create account|submit/i }).click();
-    // TODO: Observe the network requests and the resulting URL.
+  // TC-001 [CRITICAL] validation|security
+  test('Server-side bypass with missing required fields', async ({ page }) => {
+    // TODO: Identify the target API endpoint for form submission (e.g., using browser dev tools during a normal submission).
+    await page.getByRole('button', { name: /Send/i }).click();
 
-    // Assert: No form field data (first_name, last_name, email, subject, message) should be observed in the network request's payload or the URL query parameters. The form effectively submits an empty payload.
-    // TODO: assert — No form field data (first_name, last_name, email, subject, message) should be observed in the network request's payload or the URL query parameters. The form effectively submits an empty payload.
-  });
-
-  // TC-004 [HIGH] security
-  test('Simulate XSS injection in message field (future server-side risk)', async ({ page }) => {
-    await page.goto(BASE_URL);
-    await page.locator('#email').fill('user@example.com');
-    await page.locator('#message').fill('test-value');
-    await page.getByRole('button', { name: /create account|submit/i }).click();
-    // TODO: Observe if any script executes or if the payload is reflected unsafely on the page (e.g., in a confirmation message, if implemented) or in a hypothetical backend view/log.
-
-    // Assert: The XSS payload should not execute. Ideally, the server (once functional) should sanitize, encode, or reject the input, preventing script execution upon reflection or storage.
-    // TODO: assert — The XSS payload should not execute. Ideally, the server (once functional) should sanitize, encode, or reject the input, preventing script execution upon reflection or storage.
-  });
-
-  // TC-002 [CRITICAL] data_exposure
-  test('Verify potential data exposure via URL with GET method (hypothetical name attributes)', async ({ page }) => {
-    // TODO: Pre-condition: Assume 'name' attributes are added to all input fields.
-    await page.goto(BASE_URL);
-    await page.locator('#message').fill('test-value');
-    await page.getByRole('button', { name: /create account|submit/i }).click();
-    // TODO: Observe the URL after submission.
-
-    // Assert: The submitted data (e.g., '?first_name=TestFName&last_name=TestLName&email=test@example.com&subject=Webmaster&message=Test%20message%20content') should be visible as query parameters in the browser's URL.
+    // Assert: Server responds with a 4xx error code (e.g., 400 Bad Request) and a clear message indicating missing required fields.
     await expect(page.locator("[role='alert'], .field-error, [data-testid*='error'], .error").first()).toBeVisible();
   });
 
-});
+  // TC-002 [CRITICAL] validation|security
+  test('Server-side email format validation bypass', async ({ page }) => {
+    // TODO: Identify the target API endpoint.
+    await page.locator('#email').fill('#email');
 
-test.describe('Negative Tests', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto(BASE_URL);
-  });
-
-  // TC-003 [HIGH] validation
-  test('Verify absence of client-side 'required' validation for empty fields', async ({ page }) => {
-    await page.goto(BASE_URL);
-    await page.locator('#email').fill('');
-    await page.getByRole('button', { name: /create account|submit/i }).click();
-    // TODO: Observe if any client-side validation messages appear or if submission proceeds.
-
-    // Assert: No client-side HTML5 'Please fill out this field.' messages should appear. The form 'submits' (though functionally sending no data per TC-001) without any client-side validation errors.
+    // Assert: Server responds with a 4xx error code and a specific message indicating an invalid email format.
     await expect(page.locator("[role='alert'], .field-error, [data-testid*='error'], .error").first()).toBeVisible();
   });
 
-});
+  // TC-003 [HIGH] security
+  test('Message field XSS/Injection via API bypass', async ({ page }) => {
+    // TODO: Identify the target API endpoint.
+    await page.getByRole('button', { name: /Send/i }).click();
+    await page.getByRole('button', { name: /Send/i }).click();
 
-test.describe('Edge Tests', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto(BASE_URL);
+    // Assert: Server either rejects the request, sanitizes the input before storage, or stores it safely without executing the script if later displayed.
+    await expect(page.locator('body')).not.toContainText('<script>');
+    // Also verify no alert fired: collect console events in test setup
   });
 
-  // TC-007 [MEDIUM] validation
-  test('Verify input constraints for message field (length boundaries)', async ({ page }) => {
-    // TODO: Pre-condition: Form is functional with server-side processing and validation.
-    await page.goto(BASE_URL);
-    // TODO: Fill in other fields with valid data.
-    await page.locator('#message').fill('test-value');
-    await page.getByRole('button', { name: /create account|submit/i }).click();
+  // TC-009 [HIGH] security
+  test('CSRF protection on API endpoint', async ({ page }) => {
+    // TODO: Identify the target API endpoint.
+    // TODO: Attempt to make a cross-site request to this API endpoint (e.g., from a different origin using a simple HTML form or `fetch` request).
 
-    // Assert: The server should return an appropriate error message indicating the message is too long, or truncate it gracefully without errors. The application should remain stable. A max length attribute (e.g., `maxlength="2000"`) should be present on the textarea.
+    // Assert: The server rejects the cross-site request, typically with a 403 Forbidden status, due to missing or invalid CSRF token/SameSite cookie enforcement.
     await expect(page.locator("[role='alert'], .field-error, [data-testid*='error'], .error").first()).toBeVisible();
   });
 
@@ -90,33 +56,72 @@ test.describe('Accessibility Tests', () => {
     await page.goto(BASE_URL);
   });
 
-  // TC-005 [MEDIUM] accessibility
-  test('Verify basic accessibility for form fields and navigation', async ({ page }) => {
-    await page.goto(BASE_URL);
-    await page.goto(BASE_URL);
-    // TODO: Inspect the DOM for attributes like `aria-required` or `required` on input fields marked with '*' in placeholder text.
-    // TODO: Check if labels are correctly associated with their respective inputs (e.g., using `for` attribute).
+  // TC-004 [HIGH] accessibility|ui
+  test('Keyboard navigation and focus order', async ({ page }) => {
+    // navigation to BASE_URL handled by beforeEach
+    await page.getByRole('button', { name: /Send/i }).click();
+    await page.getByRole('button', { name: /Send/i }).click();
 
-    // Assert: All form elements should be reachable and operable via keyboard. Focus indicator should be visible. Labels should be correctly associated. `aria-required="true"` or `required` attribute should be present on fields indicated as mandatory by '*' placeholder, which is currently missing.
+    // Assert: Focus moves predictably and all interactive elements are focusable with a clear visual indicator.
+    // TODO: use @axe-core/playwright for accessibility assertions
+    // import { checkA11y } from 'axe-playwright';
+    // await checkA11y(page);
+  });
+
+  // TC-008 [MEDIUM] accessibility
+  test('Screen reader announcement of labels and error messages', async ({ page }) => {
+    // TODO: Activate a screen reader (e.g., NVDA, VoiceOver).
+    // navigation to BASE_URL handled by beforeEach
+    // TODO: Move focus to `#first_name`, `#last_name`, `#email`, `#subject`, `#message`. Verify correct label announcements.
+    // intentionally skipped: Trigger client-side validation errors (e.g., leave email empty, click submit).
+    // TODO: Verify that the error message is announced and associated with the erroneous field (e.g., via `aria-describedby`).
+
+    // Assert: Screen reader announces labels correctly for all fields. Error messages are announced immediately upon focus to an invalid field, or when errors appear, and are programmatically linked.
     await expect(page.locator("[role='alert'], .field-error, [data-testid*='error'], .error").first()).toBeVisible();
   });
 
 });
 
-test.describe('Positive Tests', () => {
+test.describe('Negative Tests', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto(BASE_URL);
   });
 
-  // TC-006 [MEDIUM] ui
-  test('Verify successful submission UI feedback (future functionality)', async ({ page }) => {
-    // TODO: Pre-condition: Form is fully functional with server-side processing.
-    await page.goto(BASE_URL);
-    // TODO: Fill in all required fields with valid data.
-    await page.getByRole('button', { name: /create account|submit/i }).click();
+  // TC-005 [MEDIUM] ui|validation
+  test('Client-side validation UI for required fields (after user interaction)', async ({ page }) => {
+    // intentionally skipped: Leave `#first_name`, `#last_name`, `#email`, and `#message` fields empty.
+    await page.getByRole('button', { name: /Send/i }).click();
+    // TODO: Observe if error messages or visual cues (e.g., red borders) appear for the empty fields.
 
-    // Assert: A clear, positive confirmation message should be displayed (e.g., 'Thank you for your message!'). The form fields should be cleared, and the 'Send' button should be available for a new submission (or page redirects/reloads appropriately).
-    await expect(page).toHaveURL(/dashboard|welcome|verify|success/);
+    // Assert: Clear, user-friendly error messages or visual indicators appear next to each empty required field, preventing client-side submission until corrected.
+    await expect(page.locator("[role='alert'], .field-error, [data-testid*='error'], .error").first()).toBeVisible();
+  });
+
+});
+
+test.describe('Edge Tests', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto(BASE_URL);
+  });
+
+  // TC-007 [MEDIUM] security|validation
+  test('Server-side handling of very long, non-malicious inputs', async ({ page }) => {
+    // TODO: Identify the target API endpoint.
+    await page.getByRole('button', { name: /Send/i }).click();
+
+    // Assert: Server either rejects the request due to size limits, truncates the input, or processes it without crashing or significant performance degradation.
+    // TODO: assert — Server either rejects the request due to size limits, truncates the input, or processes it without crashing or significant performance degradation.
+  });
+
+  // TC-006 [MEDIUM] validation|data_integrity
+  test('Max length handling for text inputs (client & server)', async ({ page }) => {
+    await page.locator('#email').fill('user@example.com');
+    await page.locator('#message').fill('#message');
+    await page.getByRole('button', { name: /Send/i }).click();
+    // intentionally skipped: Verify successful submission, and if possible, check that data is fully stored without truncation. Also, observe if client-side prevents exceeding length.
+
+    // Assert: Form submits successfully. Client-side might prevent exceeding length. Server-side accepts and stores full data without truncation or error, assuming defined max lengths are respected.
+    await expect(page.locator("[role='alert'], .field-error, [data-testid*='error'], .error").first()).toBeVisible();
   });
 
 });

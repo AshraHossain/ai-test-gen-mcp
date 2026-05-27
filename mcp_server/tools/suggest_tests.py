@@ -267,8 +267,15 @@ def _gemini(context: dict, _retries: int = 2) -> TestAnalysis:
     except Exception as exc:
         import time  # noqa: PLC0415
         msg = str(exc)
-        if _retries > 0 and ("503" in msg or "UNAVAILABLE" in msg
-                             or "ValidationError" in msg):
+        exc_type = type(exc).__name__
+        retryable = (
+            "503" in msg
+            or "UNAVAILABLE" in msg
+            or "ValidationError" in exc_type
+            or "json_invalid" in msg
+            or "Invalid JSON" in msg
+        )
+        if _retries > 0 and retryable:
             print(f"  Gemini error ({msg[:60]}...), retrying in 6s...")
             time.sleep(6)
             return _gemini(context, _retries - 1)

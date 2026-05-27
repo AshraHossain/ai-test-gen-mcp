@@ -30,108 +30,122 @@ class ContactTests {
         if (driver != null) driver.quit();
     }
 
-    // TC-001 [CRITICAL] data_loss
+    // TC-001 [CRITICAL] validation|security
     @Test
-    @DisplayName("Verify form submission sends no user data due to missing 'name' attributes")
-    void tc001_verifyFormSubmissionSendsNoUserDataDueToMissingNameAttributes() {
-        driver.get(BASE_URL);
+    @DisplayName("Server-side bypass with missing required fields")
+    void tc001_serversideBypassWithMissingRequiredFields() {
+        // TODO: Identify the target API endpoint for form submission (e.g., using browser dev tools during a normal submission).
+        driver.findElement(By.xpath("//button[normalize-space()='Send'] | //input[@type='submit'][@value='Send']")).click();
+
+        // Assert: Server responds with a 4xx error code (e.g., 400 Bad Request) and a clear message indicating missing required fields.
+        WebElement el = wait.until(ExpectedConditions.visibilityOfElementLocated(By.cssSelector("[role='alert'], .field-error, [data-testid*='error']")));
+        assertNotNull(el, "Error message should be visible");
+    }
+
+    // TC-002 [CRITICAL] validation|security
+    @Test
+    @DisplayName("Server-side email format validation bypass")
+    void tc002_serversideEmailFormatValidationBypass() {
+        // TODO: Identify the target API endpoint.
+        driver.findElement(By.id("email")).sendKeys("#email");
+
+        // Assert: Server responds with a 4xx error code and a specific message indicating an invalid email format.
+        WebElement el = wait.until(ExpectedConditions.visibilityOfElementLocated(By.cssSelector("[role='alert'], .field-error, [data-testid*='error']")));
+        assertNotNull(el, "Error message should be visible");
+    }
+
+    // TC-003 [HIGH] security
+    @Test
+    @DisplayName("Message field XSS/Injection via API bypass")
+    void tc003_messageFieldXssinjectionViaApiBypass() {
+        // TODO: Identify the target API endpoint.
+        driver.findElement(By.xpath("//button[normalize-space()='Send'] | //input[@type='submit'][@value='Send']")).click();
+        driver.findElement(By.xpath("//button[normalize-space()='Send'] | //input[@type='submit']")).click();
+
+        // Assert: Server either rejects the request, sanitizes the input before storage, or stores it safely without executing the script if later displayed.
+        String bodyText = driver.findElement(By.tagName("body")).getText();
+        assertFalse(bodyText.contains("<script>"),
+            "XSS payload should not appear in rendered page");
+    }
+
+    // TC-009 [HIGH] security
+    @Test
+    @DisplayName("CSRF protection on API endpoint")
+    void tc009_csrfProtectionOnApiEndpoint() {
+        // TODO: Identify the target API endpoint.
+        // TODO: Attempt to make a cross-site request to this API endpoint (e.g., from a different origin using a simple HTML form or `fetch` request).
+
+        // Assert: The server rejects the cross-site request, typically with a 403 Forbidden status, due to missing or invalid CSRF token/SameSite cookie enforcement.
+        WebElement el = wait.until(ExpectedConditions.visibilityOfElementLocated(By.cssSelector("[role='alert'], .field-error, [data-testid*='error']")));
+        assertNotNull(el, "Error message should be visible");
+    }
+
+    // TC-004 [HIGH] accessibility|ui
+    @Test
+    @DisplayName("Keyboard navigation and focus order")
+    void tc004_keyboardNavigationAndFocusOrder() {
+        // navigation to BASE_URL handled by setUp()
+        driver.findElement(By.xpath("//button[normalize-space()='Send'] | //input[@type='submit']")).click();
+        driver.findElement(By.xpath("//button[normalize-space()='Send'] | //input[@type='submit']")).click();
+
+        // Assert: Focus moves predictably and all interactive elements are focusable with a clear visual indicator.
+        // TODO: use an accessibility library (e.g. Axe for Java)
+        // AxeBuilder builder = new AxeBuilder(driver);
+        // Results results = builder.analyze();
+        // assertTrue(results.getViolations().isEmpty());
+    }
+
+    // TC-005 [MEDIUM] ui|validation
+    @Test
+    @DisplayName("Client-side validation UI for required fields (after user interaction)")
+    void tc005_clientsideValidationUiForRequiredFieldsAfterUserInteraction() {
+        // intentionally skipped: Leave `#first_name`, `#last_name`, `#email`, and `#message` fields empty.
+        driver.findElement(By.xpath("//button[normalize-space()='Send'] | //input[@type='submit'][@value='Send']")).click();
+        // TODO: Observe if error messages or visual cues (e.g., red borders) appear for the empty fields.
+
+        // Assert: Clear, user-friendly error messages or visual indicators appear next to each empty required field, preventing client-side submission until corrected.
+        WebElement el = wait.until(ExpectedConditions.visibilityOfElementLocated(By.cssSelector("[role='alert'], .field-error, [data-testid*='error']")));
+        assertNotNull(el, "Error message should be visible");
+    }
+
+    // TC-007 [MEDIUM] security|validation
+    @Test
+    @DisplayName("Server-side handling of very long, non-malicious inputs")
+    void tc007_serversideHandlingOfVeryLongNonmaliciousInputs() {
+        // TODO: Identify the target API endpoint.
+        driver.findElement(By.xpath("//button[normalize-space()='Send'] | //input[@type='submit'][@value='Send']")).click();
+
+        // Assert: Server either rejects the request due to size limits, truncates the input, or processes it without crashing or significant performance degradation.
+        // TODO: assert — Server either rejects the request due to size limits, truncates the input, or processes it without crashing or significant performance degradation.
+    }
+
+    // TC-006 [MEDIUM] validation|data_integrity
+    @Test
+    @DisplayName("Max length handling for text inputs (client & server)")
+    void tc006_maxLengthHandlingForTextInputsClientServer() {
         driver.findElement(By.id("email")).sendKeys("user@example.com");
-        driver.findElement(By.cssSelector("button[type='submit']")).click();
-        // TODO: Observe the network requests and the resulting URL.
+        driver.findElement(By.id("message")).sendKeys("#message");
+        driver.findElement(By.xpath("//button[normalize-space()='Send'] | //input[@type='submit']")).click();
+        // intentionally skipped: Verify successful submission, and if possible, check that data is fully stored without truncation. Also, observe if client-side prevents exceeding length.
 
-        // Assert: No form field data (first_name, last_name, email, subject, message) should be observed in the network request's payload or the URL query parameters. The form effectively submits an empty payload.
-        // TODO: assert — No form field data (first_name, last_name, email, subject, message) should be observed in the network request's payload or the URL query parameters. The form effectively submits an empty payload.
-    }
-
-    // TC-004 [HIGH] security
-    @Test
-    @DisplayName("Simulate XSS injection in message field (future server-side risk)")
-    void tc004_simulateXssInjectionInMessageFieldFutureServersideRisk() {
-        driver.get(BASE_URL);
-        driver.findElement(By.id("email")).sendKeys("user@example.com");
-        driver.findElement(By.id("message")).sendKeys("test-value");
-        driver.findElement(By.cssSelector("button[type='submit']")).click();
-        // TODO: Observe if any script executes or if the payload is reflected unsafely on the page (e.g., in a confirmation message, if implemented) or in a hypothetical backend view/log.
-
-        // Assert: The XSS payload should not execute. Ideally, the server (once functional) should sanitize, encode, or reject the input, preventing script execution upon reflection or storage.
-        // TODO: assert — The XSS payload should not execute. Ideally, the server (once functional) should sanitize, encode, or reject the input, preventing script execution upon reflection or storage.
-    }
-
-    // TC-002 [CRITICAL] data_exposure
-    @Test
-    @DisplayName("Verify potential data exposure via URL with GET method (hypothetical name attributes)")
-    void tc002_verifyPotentialDataExposureViaUrlWithGetMethodHypotheticalNameAttributes() {
-        // TODO: Pre-condition: Assume 'name' attributes are added to all input fields.
-        driver.get(BASE_URL);
-        driver.findElement(By.id("message")).sendKeys("test-value");
-        driver.findElement(By.cssSelector("button[type='submit']")).click();
-        // TODO: Observe the URL after submission.
-
-        // Assert: The submitted data (e.g., '?first_name=TestFName&last_name=TestLName&email=test@example.com&subject=Webmaster&message=Test%20message%20content') should be visible as query parameters in the browser's URL.
-        // TODO: assert — The submitted data (e.g., '?first_name=TestFName&last_name=TestLName&email=test@example.com&subject=Webmaster&message=Test%20message%20content') should be visible as query parameters in the browser's URL.
-    }
-
-    // TC-003 [HIGH] validation
-    @Test
-    @DisplayName("Verify absence of client-side 'required' validation for empty fields")
-    void tc003_verifyAbsenceOfClientsideRequiredValidationForEmptyFields() {
-        driver.get(BASE_URL);
-        driver.findElement(By.id("email")).sendKeys("");
-        driver.findElement(By.cssSelector("button[type='submit']")).click();
-        // TODO: Observe if any client-side validation messages appear or if submission proceeds.
-
-        // Assert: No client-side HTML5 'Please fill out this field.' messages should appear. The form 'submits' (though functionally sending no data per TC-001) without any client-side validation errors.
-        WebElement el = wait.until(ExpectedConditions.visibilityOfElementLocated(
-            By.cssSelector("[role='alert'], .field-error, [data-testid*='error']")));
+        // Assert: Form submits successfully. Client-side might prevent exceeding length. Server-side accepts and stores full data without truncation or error, assuming defined max lengths are respected.
+        WebElement el = wait.until(ExpectedConditions.visibilityOfElementLocated(By.cssSelector("[role='alert'], .field-error, [data-testid*='error']")));
         assertNotNull(el, "Error message should be visible");
     }
 
-    // TC-007 [MEDIUM] validation
+    // TC-008 [MEDIUM] accessibility
     @Test
-    @DisplayName("Verify input constraints for message field (length boundaries)")
-    void tc007_verifyInputConstraintsForMessageFieldLengthBoundaries() {
-        // TODO: Pre-condition: Form is functional with server-side processing and validation.
-        driver.get(BASE_URL);
-        // TODO: Fill in other fields with valid data.
-        driver.findElement(By.id("message")).sendKeys("test-value");
-        driver.findElement(By.cssSelector("button[type='submit']")).click();
+    @DisplayName("Screen reader announcement of labels and error messages")
+    void tc008_screenReaderAnnouncementOfLabelsAndErrorMessages() {
+        // TODO: Activate a screen reader (e.g., NVDA, VoiceOver).
+        // navigation to BASE_URL handled by setUp()
+        // TODO: Move focus to `#first_name`, `#last_name`, `#email`, `#subject`, `#message`. Verify correct label announcements.
+        // intentionally skipped: Trigger client-side validation errors (e.g., leave email empty, click submit).
+        // TODO: Verify that the error message is announced and associated with the erroneous field (e.g., via `aria-describedby`).
 
-        // Assert: The server should return an appropriate error message indicating the message is too long, or truncate it gracefully without errors. The application should remain stable. A max length attribute (e.g., `maxlength="2000"`) should be present on the textarea.
-        WebElement el = wait.until(ExpectedConditions.visibilityOfElementLocated(
-            By.cssSelector("[role='alert'], .field-error, [data-testid*='error']")));
+        // Assert: Screen reader announces labels correctly for all fields. Error messages are announced immediately upon focus to an invalid field, or when errors appear, and are programmatically linked.
+        WebElement el = wait.until(ExpectedConditions.visibilityOfElementLocated(By.cssSelector("[role='alert'], .field-error, [data-testid*='error']")));
         assertNotNull(el, "Error message should be visible");
-    }
-
-    // TC-005 [MEDIUM] accessibility
-    @Test
-    @DisplayName("Verify basic accessibility for form fields and navigation")
-    void tc005_verifyBasicAccessibilityForFormFieldsAndNavigation() {
-        driver.get(BASE_URL);
-        driver.get(BASE_URL);
-        // TODO: Inspect the DOM for attributes like `aria-required` or `required` on input fields marked with '*' in placeholder text.
-        // TODO: Check if labels are correctly associated with their respective inputs (e.g., using `for` attribute).
-
-        // Assert: All form elements should be reachable and operable via keyboard. Focus indicator should be visible. Labels should be correctly associated. `aria-required="true"` or `required` attribute should be present on fields indicated as mandatory by '*' placeholder, which is currently missing.
-        WebElement el = wait.until(ExpectedConditions.visibilityOfElementLocated(
-            By.cssSelector("[role='alert'], .field-error, [data-testid*='error']")));
-        assertNotNull(el, "Error message should be visible");
-    }
-
-    // TC-006 [MEDIUM] ui
-    @Test
-    @DisplayName("Verify successful submission UI feedback (future functionality)")
-    void tc006_verifySuccessfulSubmissionUiFeedbackFutureFunctionality() {
-        // TODO: Pre-condition: Form is fully functional with server-side processing.
-        driver.get(BASE_URL);
-        // TODO: Fill in all required fields with valid data.
-        driver.findElement(By.cssSelector("button[type='submit']")).click();
-
-        // Assert: A clear, positive confirmation message should be displayed (e.g., 'Thank you for your message!'). The form fields should be cleared, and the 'Send' button should be available for a new submission (or page redirects/reloads appropriately).
-        String url = driver.getCurrentUrl();
-        assertTrue(
-            url.matches(".*(dashboard|welcome|verify|success).*"),
-            "Expected redirect after success"
-        );
     }
 
 }

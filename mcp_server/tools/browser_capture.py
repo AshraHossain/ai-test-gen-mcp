@@ -46,6 +46,22 @@ async def _capture_async(url: str) -> dict:
         except Exception:
             await page.goto(url, timeout=15000)
 
+        # SPAs (Angular/React/Vue) render after networkidle fires.
+        # Wait up to 8 s for interactive elements; fall back gracefully.
+        # Angular adds [_nghost-*] or [ng-version] attrs after hydration.
+        try:
+            await page.wait_for_selector(
+                "input, button[type='submit'], form, [formcontrolname]",
+                timeout=8000,
+            )
+        except Exception:
+            # No form found — could be a listing/nav-only page.
+            # Give Angular an extra moment to settle before extracting.
+            try:
+                await page.wait_for_timeout(2000)
+            except Exception:
+                pass
+
         page_url = page.url
         page_title = await page.title()
 

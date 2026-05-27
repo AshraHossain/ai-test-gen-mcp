@@ -228,12 +228,25 @@ Return a JSON object with exactly this structure (no markdown fences):
 }"""
 
 
-def _gemini(context: dict) -> TestAnalysis:
+_GEMINI_FALLBACK_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-1.5-flash",
+]
+
+
+def _gemini(context: dict, _retries: int = 2) -> TestAnalysis:
     from google import genai  # noqa: PLC0415
     from google.genai import types  # noqa: PLC0415
 
     client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
-    model = os.getenv("MODEL_NAME") or "gemini-2.5-flash"
+    configured = os.getenv("MODEL_NAME") or "gemini-2.5-flash"
+    # Build ordered model list: configured first, then remaining fallbacks
+    remaining = [m for m in _GEMINI_FALLBACK_MODELS if m != configured]
+    models_to_try = [configured] + remaining
+    model = models_to_try[
+        max(0, len(models_to_try) - 1 - _retries)
+    ]
 
     prompt = (
         build_system_prompt()
@@ -242,12 +255,21 @@ def _gemini(context: dict) -> TestAnalysis:
         + _GEMINI_SCHEMA_HINT
     )
 
-    response = client.models.generate_content(
-        model=model,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-        ),
-    )
-
-    return TestAnalysis.model_validate_json(response.text)
+    try:
+        response = client.models.generate_content(
+            model=model,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+            ),
+        )
+        return TestAnalysis.model_validate_json(response.text)
+    except Exception as exc:
+        import time  # noqa: PLC0415
+        msg = str(exc)
+        if _retries > 0 and ("503" in msg or "UNAVAILABLE" in msg
+                             or "ValidationError" in msg):
+            print(f"  Gemini error ({msg[:60]}...), retrying in 6s...")
+            time.sleep(6)
+            return _gemini(context, _retries - 1)
+        raise

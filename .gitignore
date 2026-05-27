@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+playwright-report/
+test-results/
+node_modules/
+dist/
+build/
+.DS_Store
+Thumbs.db
+*.egg-info/

@@ -1,0 +1,8 @@
+fastmcp
+openai
+python-dotenv
+pydantic
+anthropic
+playwright
+google-genai
+flask

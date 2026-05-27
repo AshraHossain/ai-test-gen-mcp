@@ -6,6 +6,7 @@ Steps are interpreted to Playwright actions; expected_result drives assertions.
 """
 
 from __future__ import annotations
+import re
 
 
 # --------------------------------------------------------------------------- #
@@ -20,6 +21,7 @@ def build_playwright_spec_from_scenarios(
     base_url = context.get("url", "http://localhost:5000")
     inputs = context.get("inputs", [])
     checkboxes = context.get("checkboxes", [])
+    buttons = context.get("buttons", [])
     all_fields = inputs + checkboxes
 
     groups: dict[str, list] = {}
@@ -50,23 +52,24 @@ def build_playwright_spec_from_scenarios(
             lines.append(
                 f"  // {scenario.id} {priority_tag} {scenario.risk_area}"
             )
+            safe_name = scenario.name.replace("'", "\\'")
             lines.append(
-                f"  test('{scenario.name}', async ({{ page }}) => {{"
+                f"  test('{safe_name}', async ({{ page }}) => {{"
             )
 
             for step in scenario.steps:
                 action = _step_to_action(
-                    step, scenario.selector_hints, all_fields
+                    step, scenario.selector_hints, all_fields,
+                    buttons, scenario.test_type, base_url,
                 )
                 lines.append(f"    {action}")
 
             lines.append("")
             assertion = _result_to_assertion(
-                scenario.expected_result, scenario.selector_hints
+                scenario.expected_result, scenario.selector_hints,
+                scenario.test_type, buttons,
             )
-            lines.append(
-                f"    // Assert: {scenario.expected_result}"
-            )
+            lines.append(f"    // Assert: {scenario.expected_result}")
             lines.append(f"    {assertion}")
             lines.append("  });")
             lines.append("")
@@ -118,10 +121,78 @@ def build_playwright_spec(test_name: str, steps: list[str]) -> str:
 # Step → Playwright action                                                       #
 # --------------------------------------------------------------------------- #
 
-def _step_to_action(step: str, hints: dict, fields: list) -> str:
+_XSS_PAYLOAD = "<img src=x onerror=alert(1)>"
+_SQLI_PAYLOAD = "' OR '1'='1"
+_LONG_PAYLOAD = "A" * 1001
+
+
+def _extract_quoted(text: str) -> str | None:
+    """Return first backtick-, single-, or double-quoted string (≥5 chars)."""
+    for pat in [r"`([^`]{5,})`", r"'([^']{5,})'", r'"([^"]{5,})"']:
+        m = re.search(pat, text)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _security_payload(step: str, test_type: str) -> str | None:
+    """Return an attack payload if the step describes a security injection."""
+    if test_type != "security":
+        return None
+    s = step.lower()
+    if any(k in s for k in ["xss", "<script", "alert(", "onerror", "inject"]):
+        return _extract_quoted(step) or _XSS_PAYLOAD
+    if any(k in s for k in ["sql", "injection", "1=1", "union", "drop", "--"]):
+        return _extract_quoted(step) or _SQLI_PAYLOAD
+    if any(k in s for k in ["long string", "boundary", "max length", "1000"]):
+        return _extract_quoted(step) or _LONG_PAYLOAD
+    return None
+
+
+def _button_action(hint_text: str, buttons: list) -> str:
+    """Return a Playwright click action for the best-matching button."""
+    hint = hint_text.lower()
+    # Match by text in hints or button list
+    for b in buttons:
+        text = (b.get("text") or "").strip()
+        if not text:
+            continue
+        if hint in text.lower() or text.lower() in hint:
+            sel = b.get("selector") or ""
+            if sel and sel.startswith("#"):
+                return f"await page.locator('{sel}').click();"
+            escaped = re.escape(text)
+            return (
+                f"await page.getByRole('button', "
+                f"{{ name: /{escaped}/i }}).click();"
+            )
+    # First submit button fallback
+    for b in buttons:
+        if b.get("type") == "submit":
+            text = (b.get("text") or "").strip()
+            sel = b.get("selector") or ""
+            if sel and sel.startswith("#"):
+                return f"await page.locator('{sel}').click();"
+            if text:
+                escaped = re.escape(text)
+                return (
+                    f"await page.getByRole('button', "
+                    f"{{ name: /{escaped}/i }}).click();"
+                )
+    return "await page.getByRole('button', { name: /submit/i }).click();"
+
+
+def _step_to_action(
+    step: str,
+    hints: dict,
+    fields: list,
+    buttons: list,
+    test_type: str,
+    base_url: str,
+) -> str:
     s = step.lower().strip()
 
-    # Build a label→selector map from captured DOM + AI hints
+    # Build label→selector map from captured DOM + AI hints
     sel_map: dict[str, str] = {}
     for f in fields:
         label = (f.get("label") or "").lower()
@@ -131,38 +202,55 @@ def _step_to_action(step: str, hints: dict, fields: list) -> str:
     for k, v in (hints or {}).items():
         sel_map[k.lower()] = v
 
-    # Navigate
+    # Navigate — skip if destination is already BASE_URL (handled by beforeEach)
     if any(w in s for w in ["navigate", "go to", "open", "visit"]):
-        return "await page.goto(BASE_URL);"
+        url_m = re.search(r"https?://\S+", step)
+        if url_m:
+            url = url_m.group(0).rstrip("'\".)>")
+            if url.rstrip("/") == base_url.rstrip("/"):
+                return f"// navigation to BASE_URL handled by beforeEach"
+            return f"await page.goto('{url}');"
+        # Generic "navigate to the page" with no URL → already there
+        return f"// navigation to BASE_URL handled by beforeEach"
 
     # Fill / enter / type
-    if any(w in s for w in ["fill", "enter", "type", "input"]):
+    if any(w in s for w in ["fill", "enter", "type", "input", "inject"]):
+        payload = _security_payload(step, test_type)
+
         if "email" in s:
-            sel = sel_map.get("email address") or sel_map.get("email") \
-                or "#email"
-            val = _fill_value("email", s)
+            sel = (
+                sel_map.get("email address") or sel_map.get("email") or "#email"
+            )
+            val = payload or _fill_value("email", s)
             return f"await page.locator('{sel}').fill('{val}');"
 
         if "password" in s and "confirm" not in s:
             sel = sel_map.get("password") or "#password"
-            val = _fill_value("password", s)
+            val = payload or _fill_value("password", s)
             return f"await page.locator('{sel}').fill('{val}');"
 
         if "confirm" in s and "password" in s:
+            sel = sel_map.get("confirm password") or "#confirmPassword"
+            val = payload or _fill_value("confirm", s)
+            return f"await page.locator('{sel}').fill('{val}');"
+
+        # Search / query inputs
+        if any(w in s for w in ["search", "query"]):
             sel = (
-                sel_map.get("confirm password")
-                or "#confirmPassword"
+                hints.get("search_input") or hints.get("search") or "#search-query"
             )
-            val = _fill_value("confirm", s)
+            val = payload or _extract_quoted(step) or "test query"
             return f"await page.locator('{sel}').fill('{val}');"
 
         # Generic hint-based fill
         for label, sel in sel_map.items():
             if label in s:
-                return (
-                    f"await page.locator('{sel}')"
-                    ".fill('test-value');"
-                )
+                val = payload or _extract_quoted(step) or "test-value"
+                return f"await page.locator('{sel}').fill('{val}');"
+
+        # Fallback for security steps with no matching field
+        if payload:
+            return f"// TODO: fill target field with payload: {payload!r}"
 
     # Check checkbox
     if any(w in s for w in ["check", "accept", "agree", "tick"]):
@@ -170,24 +258,30 @@ def _step_to_action(step: str, hints: dict, fields: list) -> str:
             sel = sel_map.get("terms") or "#terms"
             return f"await page.locator('{sel}').check();"
 
-    # Leave unchecked
+    # Leave unchecked / intentionally skip
     if any(w in s for w in ["leave", "skip", "without", "do not"]):
         return f"// intentionally skipped: {step}"
 
     # Click button / submit
-    if any(w in s for w in ["submit", "click", "press"]):
-        if any(w in s for w in ["button", "create", "submit"]):
-            return (
-                "await page.getByRole('button', "
-                "{ name: /create account|submit/i }).click();"
-            )
-        for label, sel in sel_map.items():
-            if label in s:
-                return f"await page.locator('{sel}').click();"
+    if any(w in s for w in ["submit", "click", "press", "send"]):
+        # Extract what to click
+        return _button_action(s, buttons)
+
+    # Keyboard navigation
+    if "tab" in s and "key" in s:
+        return "await page.keyboard.press('Tab');"
+    if "enter" in s and "key" in s:
+        return "await page.keyboard.press('Enter');"
+    if "space" in s and ("key" in s or "press" in s):
+        return "await page.keyboard.press('Space');"
 
     # Wait
     if "wait" in s:
         return "await page.waitForLoadState('networkidle');"
+
+    # Inspect / observe → TODO comment
+    if any(w in s for w in ["inspect", "observe", "monitor", "verify"]):
+        return f"// TODO: {step}"
 
     return f"// TODO: {step}"
 
@@ -236,40 +330,110 @@ _SUCCESS_SELECTOR = (
 )
 
 
-def _result_to_assertion(expected: str, hints: dict) -> str:
+def _result_to_assertion(
+    expected: str,
+    hints: dict,
+    test_type: str = "",
+    buttons: list | None = None,
+) -> str:
     e = expected.lower()
+    buttons = buttons or []
 
-    if any(w in e for w in ["error", "invalid", "validation", "required"]):
+    # Security: XSS — check no script executed and content is sanitized
+    if test_type == "security" and any(
+        k in e for k in ["xss", "script", "sanitize", "escape", "reflect"]
+    ):
         return (
-            f"await expect(page.locator(\"{_ERROR_SELECTOR}\")"
-            ".first()).toBeVisible();"
+            "await expect(page.locator('body')).not.toContainText('<script>');\n"
+            "    // Also verify no alert fired: collect console events in test setup"
         )
 
+    # Security: SQLi — no server error, no data dump
+    if test_type == "security" and any(
+        k in e for k in ["sql", "injection", "server error", "database"]
+    ):
+        return (
+            f"await expect(page.locator(\"{_ERROR_SELECTOR}\").first())"
+            ".not.toBeVisible();\n"
+            "    await expect(page).not.toHaveURL(/error|500/);"
+        )
+
+    # Security: headers check
+    if test_type == "security" and "header" in e:
+        return "// TODO: use page.request or APIRequestContext to check response headers"
+
+    # Redirect / success URL
     if any(w in e for w in ["redirect", "dashboard", "welcome", "verify"]):
         return (
             "await expect(page)"
             ".toHaveURL(/dashboard|welcome|verify|success/);"
         )
 
+    # Error / validation message visible
+    if any(w in e for w in ["error", "invalid", "validation", "required"]):
+        return (
+            f"await expect(page.locator(\"{_ERROR_SELECTOR}\")"
+            ".first()).toBeVisible();"
+        )
+
+    # No validation fired (novalidate / bypass)
+    if any(w in e for w in ["no.*error", "no.*message", "without.*error", "not.*appear"]):
+        return (
+            f"await expect(page.locator(\"{_ERROR_SELECTOR}\")"
+            ".first()).not.toBeVisible();"
+        )
+
+    # Stay on same page
     if any(w in e for w in ["stay", "remain", "same page", "not redirect"]):
         return "await expect(page).toHaveURL(BASE_URL);"
 
+    # Button disabled
     if "disabled" in e:
-        return (
-            "await expect(page.getByRole('button', "
-            "{ name: /create account|submit/i })).toBeDisabled();"
-        )
+        sel = _button_action("submit", buttons)
+        # Convert click → just the locator for expect
+        locator = re.sub(r"await (page\.[^.]+).click\(\);", r"\1", sel)
+        return f"await expect({locator}).toBeDisabled();"
 
-    if any(w in e for w in ["success", "created", "account"]):
+    # Success banner / confirmation
+    if any(w in e for w in ["success", "created", "account", "confirm", "thank"]):
         return (
             f"await expect(page.locator(\"{_SUCCESS_SELECTOR}\")"
             ".first()).toBeVisible();"
         )
 
-    if any(w in e for w in ["visible", "displayed", "shown"]):
+    # Visible element
+    if any(w in e for w in ["visible", "displayed", "shown", "appear"]):
+        if hints:
+            first_sel = next(iter(hints.values()))
+            return (
+                f"await expect(page.locator('{first_sel}')"
+                ").toBeVisible();"
+            )
         return (
             f"await expect(page.locator(\"{_ERROR_SELECTOR}\")"
             ".first()).toBeVisible();"
+        )
+
+    # Accessibility: aria / label
+    if any(w in e for w in ["accessible", "aria", "label", "focus"]):
+        return (
+            "// TODO: use @axe-core/playwright for accessibility assertions\n"
+            "    // import { checkA11y } from 'axe-playwright';\n"
+            "    // await checkA11y(page);"
+        )
+
+    # Not found / 404
+    if any(w in e for w in ["not found", "404", "error page"]):
+        return (
+            "await expect(page.locator(\"h1, [role='heading']\"))"
+            ".toContainText(/not found|404/i);"
+        )
+
+    # Data not sent / URL has no query params
+    if any(w in e for w in ["no data", "not sent", "no query", "empty payload"]):
+        return (
+            "const url = page.url();\n"
+            "    expect(url).not.toContain('?');"
         )
 
     return f"// TODO: assert — {expected}"

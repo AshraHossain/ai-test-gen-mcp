@@ -22,6 +22,7 @@ def build_selenium_java_from_scenarios(
     base_url = context.get("url", "http://localhost:5000")
     inputs = context.get("inputs", [])
     checkboxes = context.get("checkboxes", [])
+    buttons = context.get("buttons", [])
     all_fields = inputs + checkboxes
 
     class_name = _class_name_from_url(base_url)
@@ -69,20 +70,23 @@ def build_selenium_java_from_scenarios(
             f"    // {scenario.id} {priority_tag} {scenario.risk_area}"
         )
         lines.append("    @Test")
-        lines.append(f'    @DisplayName("{scenario.name}")')
+        safe_name = scenario.name.replace('"', '\\"')
+        lines.append(f'    @DisplayName("{safe_name}")')
         lines.append(f"    void {method}() {{")
 
         for step in scenario.steps:
-            action = _step_to_action(step, scenario.selector_hints, all_fields)
+            action = _step_to_action(
+                step, scenario.selector_hints, all_fields,
+                buttons, scenario.test_type, base_url,
+            )
             lines.append(f"        {action}")
 
         lines.append("")
         assertion = _result_to_assertion(
-            scenario.expected_result, scenario.selector_hints
+            scenario.expected_result, scenario.selector_hints,
+            scenario.test_type, buttons,
         )
-        lines.append(
-            f"        // Assert: {scenario.expected_result}"
-        )
+        lines.append(f"        // Assert: {scenario.expected_result}")
         for a_line in assertion:
             lines.append(f"        {a_line}")
 
@@ -131,13 +135,79 @@ def build_selenium_java(test_name: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# Payload helpers (shared with playwright_ts logic)                              #
+# --------------------------------------------------------------------------- #
+
+_XSS_PAYLOAD = "<img src=x onerror=alert(1)>"
+_SQLI_PAYLOAD = "' OR '1'='1"
+_LONG_PAYLOAD = "A" * 1001
+
+
+def _extract_quoted(text: str) -> str | None:
+    for pat in [r"`([^`]{5,})`", r"'([^']{5,})'", r'"([^"]{5,})"']:
+        m = re.search(pat, text)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _security_payload(step: str, test_type: str) -> str | None:
+    if test_type != "security":
+        return None
+    s = step.lower()
+    if any(k in s for k in ["xss", "<script", "alert(", "onerror", "inject"]):
+        return _extract_quoted(step) or _XSS_PAYLOAD
+    if any(k in s for k in ["sql", "injection", "1=1", "union", "drop", "--"]):
+        return _extract_quoted(step) or _SQLI_PAYLOAD
+    if any(k in s for k in ["long string", "boundary", "max length", "1000"]):
+        return _extract_quoted(step) or _LONG_PAYLOAD
+    return None
+
+
+def _best_button_selector(hint_text: str, buttons: list) -> str:
+    """Return the Java By.* for the best-matching button."""
+    hint = hint_text.lower()
+    for b in buttons:
+        text = (b.get("text") or "").strip()
+        if not text:
+            continue
+        if hint in text.lower() or text.lower() in hint:
+            sel = b.get("selector") or ""
+            if sel.startswith("#"):
+                return f'By.cssSelector("{sel}")'
+            return (
+                f"By.xpath(\"//button[normalize-space()='{text}'] "
+                f"| //input[@type='submit'][@value='{text}']\")"
+            )
+    for b in buttons:
+        if b.get("type") == "submit":
+            sel = b.get("selector") or ""
+            text = (b.get("text") or "").strip()
+            if sel.startswith("#"):
+                return f'By.cssSelector("{sel}")'
+            if text:
+                return (
+                    f"By.xpath(\"//button[normalize-space()='{text}']"
+                    " | //input[@type='submit']\")"
+                )
+    return "By.cssSelector(\"button[type='submit']\")"
+
+
+# --------------------------------------------------------------------------- #
 # Step → WebDriver action                                                        #
 # --------------------------------------------------------------------------- #
 
-def _step_to_action(step: str, hints: dict, fields: list) -> str:
+def _step_to_action(
+    step: str,
+    hints: dict,
+    fields: list,
+    buttons: list,
+    test_type: str,
+    base_url: str,
+) -> str:
     s = step.lower().strip()
 
-    sel_map: dict[str, str] = {}
+    sel_map: dict[str, tuple[str, str]] = {}
     for f in fields:
         label = (f.get("label") or "").lower()
         raw = f.get("selector", "")
@@ -147,24 +217,32 @@ def _step_to_action(step: str, hints: dict, fields: list) -> str:
     for k, v in (hints or {}).items():
         sel_map[k.lower()] = (v, _to_java_selector(v))
 
-    # Navigate
+    # Navigate — skip if destination is BASE_URL (already in setUp)
     if any(w in s for w in ["navigate", "go to", "open", "visit"]):
-        return 'driver.get(BASE_URL);'
+        url_m = re.search(r"https?://\S+", step)
+        if url_m:
+            url = url_m.group(0).rstrip("'\".)>")
+            if url.rstrip("/") == base_url.rstrip("/"):
+                return "// navigation to BASE_URL handled by setUp()"
+            return f'driver.get("{url}");'
+        return "// navigation to BASE_URL handled by setUp()"
 
     # Fill
-    if any(w in s for w in ["fill", "enter", "type", "input"]):
+    if any(w in s for w in ["fill", "enter", "type", "input", "inject"]):
+        payload = _security_payload(step, test_type)
+
         if "email" in s:
-            _, sel = sel_map.get("email address", ("", "By.id(\"email\")"))
+            _, sel = sel_map.get("email address", ("", 'By.id("email")'))
             if not sel:
                 sel = 'By.id("email")'
-            val = _fill_value("email", s)
+            val = payload or _fill_value("email", s)
             return f'driver.findElement({sel}).sendKeys("{val}");'
 
         if "password" in s and "confirm" not in s:
-            _, sel = sel_map.get("password", ("", "By.id(\"password\")"))
+            _, sel = sel_map.get("password", ("", 'By.id("password")'))
             if not sel:
                 sel = 'By.id("password")'
-            val = _fill_value("password", s)
+            val = payload or _fill_value("password", s)
             return f'driver.findElement({sel}).sendKeys("{val}");'
 
         if "confirm" in s and "password" in s:
@@ -173,12 +251,22 @@ def _step_to_action(step: str, hints: dict, fields: list) -> str:
             )
             if not sel:
                 sel = 'By.id("confirmPassword")'
-            val = _fill_value("confirm", s)
+            val = payload or _fill_value("confirm", s)
+            return f'driver.findElement({sel}).sendKeys("{val}");'
+
+        if any(w in s for w in ["search", "query"]):
+            raw_hint = hints.get("search_input") or hints.get("search") or "#search-query"
+            sel = _to_java_selector(raw_hint)
+            val = payload or _extract_quoted(step) or "test query"
             return f'driver.findElement({sel}).sendKeys("{val}");'
 
         for label, (_, sel) in sel_map.items():
             if label in s:
-                return f'driver.findElement({sel}).sendKeys("test-value");'
+                val = payload or _extract_quoted(step) or "test-value"
+                return f'driver.findElement({sel}).sendKeys("{val}");'
+
+        if payload:
+            return f"// TODO: fill target field with payload: {payload!r}"
 
     # Check checkbox
     if any(w in s for w in ["check", "accept", "agree", "tick"]):
@@ -186,26 +274,27 @@ def _step_to_action(step: str, hints: dict, fields: list) -> str:
             _, sel = sel_map.get("terms", ("", 'By.id("terms")'))
             if not sel:
                 sel = 'By.id("terms")'
-            return f'driver.findElement({sel}).click();'
+            return f"driver.findElement({sel}).click();"
 
     # Leave unchecked
     if any(w in s for w in ["leave", "skip", "without", "do not"]):
         return f"// intentionally skipped: {step}"
 
-    # Click submit
-    if any(w in s for w in ["submit", "click", "press"]):
-        if any(w in s for w in ["button", "create", "submit"]):
-            return (
-                "driver.findElement("
-                "By.cssSelector(\"button[type='submit']\")).click();"
-            )
-        for label, (_, sel) in sel_map.items():
-            if label in s:
-                return f"driver.findElement({sel}).click();"
+    # Click / submit / send
+    if any(w in s for w in ["submit", "click", "press", "send"]):
+        by_sel = _best_button_selector(s, buttons)
+        return f"driver.findElement({by_sel}).click();"
+
+    # Keyboard
+    if "tab" in s and "key" in s:
+        return (
+            "new org.openqa.selenium.interactions.Actions(driver)"
+            ".sendKeys(Keys.TAB).perform();"
+        )
 
     # Wait
     if "wait" in s:
-        return "// wait for page to settle (implicit via WebDriverWait)"
+        return "// implicit wait via WebDriverWait (configured in setUp)";
 
     return f"// TODO: {step}"
 
@@ -226,13 +315,12 @@ def _fill_value(field: str, step: str) -> str:
 
 
 def _to_java_selector(css: str) -> str:
-    """Convert a CSS selector string to a Java By.* expression."""
     if not css:
         return ""
     if css.startswith("#"):
         return f'By.id("{css[1:]}")'
     if css.startswith("[name="):
-        name = css[7:-2]  # strip [name=" and "]
+        name = css[7:-2]
         return f'By.name("{name}")'
     return f'By.cssSelector("{css}")'
 
@@ -245,20 +333,41 @@ _ERROR_CSS = "[role='alert'], .field-error, [data-testid*='error']"
 _SUCCESS_CSS = "#success-banner, .success-banner, [data-testid*='success']"
 
 
-def _result_to_assertion(expected: str, hints: dict) -> list[str]:
+def _result_to_assertion(
+    expected: str,
+    hints: dict,
+    test_type: str = "",
+    buttons: list | None = None,
+) -> list[str]:
     e = expected.lower()
+    buttons = buttons or []
+
     wait_error = (
-        f"WebElement el = wait.until("
-        f"ExpectedConditions.visibilityOfElementLocated("
-        f"\n            By.cssSelector(\"{_ERROR_CSS}\")));"
+        'WebElement el = wait.until(ExpectedConditions'
+        f'.visibilityOfElementLocated(By.cssSelector("{_ERROR_CSS}")));'
     )
 
-    if any(w in e for w in ["error", "invalid", "validation", "required"]):
+    # Security: XSS sanitization
+    if test_type == "security" and any(
+        k in e for k in ["xss", "script", "sanitize", "escape", "reflect"]
+    ):
         return [
-            wait_error,
-            'assertNotNull(el, "Error message should be visible");',
+            "String bodyText = driver.findElement(By.tagName(\"body\")).getText();",
+            'assertFalse(bodyText.contains("<script>"),',
+            '    "XSS payload should not appear in rendered page");',
         ]
 
+    # Security: SQLi — no server error
+    if test_type == "security" and any(
+        k in e for k in ["sql", "injection", "server error", "database"]
+    ):
+        return [
+            "String url = driver.getCurrentUrl();",
+            'assertFalse(url.matches(".*(error|500).*"),',
+            '    "No server error after SQL injection attempt");',
+        ]
+
+    # Redirect
     if any(w in e for w in ["redirect", "dashboard", "welcome", "verify"]):
         return [
             "String url = driver.getCurrentUrl();",
@@ -268,25 +377,60 @@ def _result_to_assertion(expected: str, hints: dict) -> list[str]:
             ');',
         ]
 
+    # Error message visible
+    if any(w in e for w in ["error", "invalid", "validation", "required"]):
+        return [
+            wait_error,
+            'assertNotNull(el, "Error message should be visible");',
+        ]
+
+    # No error fired
+    if any(w in e for w in ["no.*error", "no.*message", "not.*appear"]):
+        return [
+            "java.util.List<WebElement> errors = driver.findElements(",
+            f'    By.cssSelector("{_ERROR_CSS}"));',
+            'assertTrue(errors.isEmpty(), "No validation errors expected");',
+        ]
+
+    # Stay on page
     if any(w in e for w in ["stay", "remain", "same page", "not redirect"]):
         return [
             'assertEquals(BASE_URL, driver.getCurrentUrl(),',
-            '    "Should remain on signup page");',
+            '    "Should remain on the same page");',
         ]
 
+    # Button disabled
     if "disabled" in e:
+        by_sel = _best_button_selector("submit", buttons)
         return [
-            "WebElement btn = driver.findElement(",
-            "    By.cssSelector(\"button[type='submit']\"));",
-            'assertFalse(btn.isEnabled(), "Submit button should be disabled");',
+            f"WebElement btn = driver.findElement({by_sel});",
+            'assertFalse(btn.isEnabled(), "Button should be disabled");',
         ]
 
-    if any(w in e for w in ["success", "created", "account"]):
+    # Success banner
+    if any(w in e for w in ["success", "created", "confirm", "thank"]):
         return [
-            f"WebElement banner = wait.until(",
-            f"    ExpectedConditions.visibilityOfElementLocated(",
-            f"        By.cssSelector(\"{_SUCCESS_CSS}\")));",
+            "WebElement banner = wait.until(",
+            "    ExpectedConditions.visibilityOfElementLocated(",
+            f'        By.cssSelector("{_SUCCESS_CSS}")));',
             'assertNotNull(banner, "Success message should be visible");',
+        ]
+
+    # Accessible elements
+    if any(w in e for w in ["accessible", "aria", "label", "focus"]):
+        return [
+            "// TODO: use an accessibility library (e.g. Axe for Java)",
+            "// AxeBuilder builder = new AxeBuilder(driver);",
+            "// Results results = builder.analyze();",
+            "// assertTrue(results.getViolations().isEmpty());",
+        ]
+
+    # No data in URL (missing name attrs)
+    if any(w in e for w in ["no data", "not sent", "no query", "empty payload"]):
+        return [
+            "String url = driver.getCurrentUrl();",
+            'assertFalse(url.contains("?"),',
+            '    "No query params — form data not sent (missing name attrs)");',
         ]
 
     return [f'// TODO: assert — {expected}']

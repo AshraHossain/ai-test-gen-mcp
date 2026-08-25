@@ -5,12 +5,22 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ai-test-gen-mcp"
 version = "0.1.0"
+description = "Context-aware AI test generation MCP server for SDETs — captures live page state and emits Playwright/Selenium scaffold code."
+readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "fastmcp",
-    "openai",
     "python-dotenv",
     "pydantic",
+    "anthropic",
+    "google-genai",
+    "playwright",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "flake8",
 ]
 
 [tool.setuptools.packages.find]

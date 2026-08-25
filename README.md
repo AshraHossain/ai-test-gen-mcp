@@ -20,7 +20,7 @@ This project captures structured UI context, action history, and visible page st
 - generate reviewable scaffold code
 
 ## Architecture
-- `mcp-server/`: MCP tools and resources
+- `mcp_server/`: MCP tools and resources
 - `generator/`: prompt building, scenario ranking, code generation
 - `examples/`: generated output samples
 - `docs/`: architecture and flow
@@ -34,8 +34,49 @@ This project captures structured UI context, action history, and visible page st
 ## Why this matters
 Playwright and Selenium can automate execution, but context-aware AI can help testers discover what they have not yet tested.
 
+## Framework
+
+ai-test-gen-mcp follows the SuperClaude Framework project structure:
+
+- [`PLANNING.md`](PLANNING.md) — architecture, module responsibilities, and
+  key design constraints (source of truth, kept in sync with `CLAUDE.md`)
+- [`TASK.md`](TASK.md) — priority-ordered task list
+- [`plugins/`](plugins/README.md) — reserved extension point for additional
+  LLM providers, codegen targets, or capture backends
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — development setup and contribution
+  workflow
+
+## Getting Started
+
+Dependencies are managed with [uv](https://docs.astral.sh/uv/).
+
+```bash
+# Install dependencies
+uv sync
+uv run playwright install chromium
+
+# Configure your LLM API key
+cp .env.example .env
+# edit .env — set ANTHROPIC_API_KEY (recommended) or GOOGLE_API_KEY
+
+# Run the end-to-end demo (local signup app → capture → analyze → generate)
+uv run python scripts/run_demo.py
+
+# Or run without Playwright/LLM calls (no API key needed)
+uv run python scripts/run_demo.py --stub
+
+# Run the MCP server
+uv run python -m mcp_server.server
+```
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full development workflow.
+
 ## Future work
 - Real Playwright session capture
 - DOM summarization
 - Risk scoring by page change history
 - CI integration for pull requests
+
+## License
+
+Proprietary. See [LICENSE](LICENSE). All rights reserved.
